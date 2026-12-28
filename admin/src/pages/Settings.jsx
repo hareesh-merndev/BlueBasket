@@ -1,0 +1,65 @@
+import { useState } from 'react';
+import { NavLink, useParams } from 'react-router-dom';
+import { useDispatch } from 'react-redux';
+import { api } from '../services/api.js';
+import { loadPublicSettings } from '../redux/store.js';
+import { useAction, useFetch } from '../hooks/index.js';
+import { Button, Check, Empty, Field, Loaded } from '../components/ui.jsx';
+import { Images, Page, Rows } from '../components/kit.jsx';
+
+const SECTIONS = { general: 'General', payment: 'Payments', shipping: 'Shipping', tax: 'Tax', email: 'Email', security: 'Security', website: 'Website' };
+const lines = (s) => s.split(/[\s,]+/).filter(Boolean);
+const LINK = [{ key: 'label', label: 'Label' }, { key: 'url', label: 'Link' }];
+const get = (o, path) => path.split('.').reduce((x, k) => x?.[k], o);
+const put = (o, [k, ...rest], v) => {
+  const copy = Array.isArray(o) ? [...o] : { ...o };
+  copy[k] = rest.length ? put(copy[k] || {}, rest, v) : v;
+  return copy;
+};
+
+export default function Settings() {
+  const { section = 'general' } = useParams();
+  const state = useFetch('/settings');
+  return (
+    <Page title="Settings"><nav className="tabs" aria-label="Settings">{Object.entries(SECTIONS).map(([k, t]) => <NavLink key={k} to={`/settings/${k}`} className={k === section ? 'active' : ''}>{t}</NavLink>)}</nav>
+      {SECTIONS[section] ? <Loaded state={state}>{(s) => <Section key={section} name={section} s={s} saved={state.setData} />}</Loaded> : <Empty title="Unknown settings page" />}</Page>
+  );
+}
+/** One form per section. `f` keeps nested values; the server validates everything again. */
+function Section({ name, s, saved }) {
+  const [f, setF] = useState(() => ({ ...s[name], ...(name === 'shipping' && { pinText: s.shipping.pincodes.join('\n') }), ...(name === 'security' && { ipText: s.security.adminIpAllowlist.join('\n') }), ...(name === 'email' && { password: '' }) }));
+  const [run, busy] = useAction();
+  const dispatch = useDispatch();
+  const set = (path, v) => setF((x) => put(x, path.split('.'), v));
+  const text = (path, label, rest = {}) => <Field label={label} value={get(f, path) ?? ''} onChange={(e) => set(path, e.target.value)} {...rest} />;
+  const num = (path, label, rest = {}) => <Field label={label} type="number" min="0" step="any" required value={get(f, path) ?? ''} onChange={(e) => set(path, e.target.value === '' ? '' : Number(e.target.value))} {...rest} />;
+  const flag = (path, label) => <Check label={label} checked={Boolean(get(f, path))} onChange={(e) => set(path, e.target.checked)} />;
+  const pic = (path, label) => <Images label={label} max={1} value={get(f, path)?.url ? [get(f, path)] : []} onChange={(v) => set(path, v[0] ? { url: v[0].url, publicId: v[0].publicId } : null)} />;
+  const rows = (path, label, fields, blank, add) => <Rows label={label} value={get(f, path)} onChange={(v) => set(path, v)} fields={fields} blank={blank} add={add} />;
+  const save = (e) => {
+    e.preventDefault();
+    const { pinText, ipText, ...body } = f;
+    if (name === 'shipping') body.pincodes = lines(pinText);
+    if (name === 'security') body.adminIpAllowlist = lines(ipText);
+    if (name === 'email' && !body.password) delete body.password;
+    if (name === 'website') body.banners = body.banners.map((b) => ({ ...b, image: b.image?.url ? b.image : null }));
+    run(async () => { const r = await api.put(`/settings/${name}`, body); saved(r.data); dispatch(loadPublicSettings()); return { message: `${SECTIONS[name]} settings saved` }; });
+  };
+  const key = (env) => <p className={s.paytm[env].configured ? 'good' : 'bad'}>{env === 'staging' ? 'Staging (test)' : 'Production (live)'} keys: {s.paytm[env].configured ? `found, merchant ${s.paytm[env].mid}` : 'not set on the server'}</p>;
+  const view = {
+    general: () => <section className="panel"><div className="form-grid">{text('name', 'Store name', { required: true })}{text('email', 'Store email', { type: 'email', required: true })}{text('phone', 'Store phone')}{text('state', 'State', { hint: 'Decides CGST and SGST or IGST on invoices' })}<Field label="Currency" as="select" value={f.currency} onChange={(e) => set('currency', e.target.value)} hint="Paytm needs INR">{['INR', 'USD', 'EUR', 'GBP', 'AED'].map((c) => <option key={c}>{c}</option>)}</Field>{text('timezone', 'Timezone', { required: true, list: 'zones' })}<datalist id="zones">{Intl.supportedValuesOf('timeZone').map((z) => <option key={z} value={z} />)}</datalist>{text('address', 'Store address', { as: 'textarea', rows: 2, className: 'wide' })}{text('description', 'Store description', { as: 'textarea', rows: 2, className: 'wide' })}</div>{pic('logo', 'Logo')}{pic('favicon', 'Browser icon')}</section>,
+    payment: () => <><section className="panel"><h2>Paytm</h2>{flag('paytmEnabled', 'Accept Paytm payments')}<Field label="Environment" as="select" value={f.environment} onChange={(e) => set('environment', e.target.value)} hint="Use staging until Paytm approves your live account"><option value="staging">Staging (test payments)</option><option value="production">Production (real payments)</option></Field>{key('staging')}{key('production')}<p className="hint">Merchant keys are kept in the server’s environment variables and are never shown here.</p><p>Webhook address for your Paytm dashboard:<br /><code>{s.paytm.webhookUrl}</code></p><p>Callback address, sent automatically with each payment:<br /><code>{s.paytm.callbackUrl}</code></p>{num('payWindowMinutes', 'Minutes to pay before an order is cancelled', { min: 15, max: 1440, step: 1 })}{flag('autoRefund', 'Send Paytm refunds automatically when an order is cancelled or returned')}<p className="hint">Every payment is confirmed with Paytm from the server before an order is accepted. This cannot be turned off.</p></section>
+      <section className="panel"><h2>Cash on Delivery</h2>{flag('codEnabled', 'Accept Cash on Delivery')}<div className="form-grid">{num('codMaxAmount', 'Largest order', { hint: '0 means no limit' })}{num('codFee', 'Extra fee')}</div></section></>,
+    shipping: () => <section className="panel"><div className="form-grid">{num('charge', 'Delivery charge')}{num('freeAbove', 'Free delivery from', { hint: '0 means always charge' })}{num('estimateMinDays', 'Earliest delivery (days)', { step: 1 })}{num('estimateMaxDays', 'Latest delivery (days)', { step: 1 })}{num('returnWindowDays', 'Return window (days)', { step: 1 })}{text('providerName', 'Default courier')}{text('trackingUrlTemplate', 'Courier tracking link', { className: 'wide', hint: 'Put {tracking} where the number goes, for example https://courier.example/track/{tracking}' })}<Field className="wide" label="Where you deliver" as="select" value={f.serviceMode} onChange={(e) => set('serviceMode', e.target.value)}><option value="all">Everywhere in India</option><option value="list">Only the PIN codes below</option></Field>{f.serviceMode === 'list' && text('pinText', 'PIN codes', { as: 'textarea', rows: 6, className: 'wide', hint: 'One per line. Use the first digits to cover an area, such as 400 for Mumbai.' })}</div></section>,
+    tax: () => <section className="panel">{flag('enabled', 'Charge GST')}{flag('pricesIncludeTax', 'Product prices already include GST')}<div className="form-grid">{num('defaultRate', 'Standard GST rate (%)', { max: 100 })}{text('gstin', 'GSTIN')}{text('legalName', 'Legal business name')}{text('invoicePrefix', 'Invoice number prefix', { required: true })}{text('invoiceNote', 'Note on invoices', { className: 'wide' })}</div>{rows('classes', 'Tax categories for products with a different rate', [{ key: 'name', label: 'Name' }, { key: 'rate', label: 'Rate (%)', type: 'number', min: 0, max: 100, step: 'any' }], { name: '', rate: 5 }, 'Add tax category')}<p className="hint">Confirm the right rates for your products with your accountant.</p></section>,
+    email: () => <><section className="panel"><h2>Mail server (SMTP)</h2>{!f.host && <p className="notice">{s.email.environmentFallback ? 'Using the mail server set in the environment variables.' : 'No mail server is set, so customers do not receive emails.'}</p>}<div className="form-grid">{text('host', 'Server')}{num('port', 'Port', { min: 1, max: 65535, step: 1 })}{text('user', 'User name', { autoComplete: 'off' })}{text('password', 'Password', { type: 'password', autoComplete: 'new-password', hint: s.email.hasPassword ? 'Saved and encrypted. Leave empty to keep it.' : 'Stored encrypted' })}{text('from', 'Send from', { className: 'wide', placeholder: 'My Store <orders@example.com>' })}</div><div><Button variant="ghost" disabled={busy} onClick={() => run(() => api.post('/settings/email/test'))}>Send me a test email</Button> <small>Save your changes first</small></div></section>
+      <section className="panel"><h2>Customer emails</h2>{flag('templates.orderConfirmation', 'Order confirmation')}{flag('templates.paymentConfirmation', 'Payment confirmation and problems')}{flag('templates.shipping', 'Shipping and delivery updates')}<p className="hint">Password reset and email confirmation are always sent.</p>{text('templates.orderNote', 'Extra line in the order confirmation', { as: 'textarea', rows: 2 })}</section></>,
+    security: () => <section className="panel">{flag('requireAdmin2fa', 'Require two-factor authentication for every administrator')}{text('ipText', 'Allow admin access only from these addresses', { as: 'textarea', rows: 5, hint: `One IP address or range per line. Leave empty to allow any network. Your address now is ${s.yourIp}.` })}<p className="hint">Change your own password and see your devices under My account. Sign-ins, failed attempts and changes are in the Activity log. An account locks for 15 minutes after five wrong passwords.</p></section>,
+    website: () => <><section className="panel"><h2>Home page</h2>{text('announcement', 'Announcement bar', { maxLength: 200 })}<span className="label">Banners</span>{f.banners.map((b, i) => <div className="banner-edit" key={b._id || i}><div className="form-grid">{text(`banners.${i}.title`, 'Title')}{text(`banners.${i}.subtitle`, 'Text')}{text(`banners.${i}.cta`, 'Button')}{text(`banners.${i}.url`, 'Button link')}<Field label="Colour" as="select" value={b.theme} onChange={(e) => set('banners', f.banners.map((x, n) => (n === i ? { ...x, theme: e.target.value } : x)))}>{['blue', 'navy', 'sky', 'amber'].map((c) => <option key={c}>{c}</option>)}</Field><Check label="Show" checked={b.active} onChange={(e) => set('banners', f.banners.map((x, n) => (n === i ? { ...x, active: e.target.checked } : x)))} /></div><Images label="Picture" max={1} value={b.image?.url ? [b.image] : []} onChange={(v) => set('banners', f.banners.map((x, n) => (n === i ? { ...x, image: v[0] ? { url: v[0].url, publicId: v[0].publicId } : null } : x)))} /><div><button type="button" className="link bad" onClick={() => set('banners', f.banners.filter((_, n) => n !== i))}>Remove banner</button></div></div>)}<div><Button variant="ghost" onClick={() => set('banners', [...f.banners, { title: '', subtitle: '', cta: '', url: '/products', theme: 'blue', active: true, image: null }])}>Add banner</Button></div>{rows('promos', 'Promotion boxes', [{ key: 'title', label: 'Title' }, { key: 'text', label: 'Text' }, { key: 'url', label: 'Link' }], { title: '', text: '', url: '' }, 'Add promotion')}</section>
+      <section className="panel"><h2>Menus and footer</h2>{rows('navLinks', 'Extra menu links', LINK, { label: '', url: '' }, 'Add link')}{rows('footerLinks', 'Footer help links', LINK, { label: '', url: '' }, 'Add link')}{text('footerText', 'Footer text')}<div className="form-grid">{['facebook', 'instagram', 'x', 'youtube'].map((k) => <Field key={k} label={k === 'x' ? 'X' : k[0].toUpperCase() + k.slice(1)} placeholder="https://" value={f.social[k]} onChange={(e) => set(`social.${k}`, e.target.value)} />)}</div></section>
+      <section className="panel"><h2>Search engines</h2>{text('seo.title', 'Home page title')}{text('seo.description', 'Home page description', { as: 'textarea', rows: 2 })}{text('seo.image', 'Picture for shared links', { placeholder: 'https://' })}</section>
+      <section className="panel"><h2>Help pages</h2>{rows('faqs', 'Frequently asked questions', [{ key: 'question', label: 'Question' }, { key: 'answer', label: 'Answer', as: 'textarea', rows: 2 }], { question: '', answer: '' }, 'Add question')}{[['returns', 'Returns and refunds'], ['shipping', 'Shipping policy'], ['privacy', 'Privacy policy'], ['terms', 'Terms of use']].map(([k, t]) => <Field key={k} label={t} as="textarea" rows={5} value={f.policies[k]} onChange={(e) => set(`policies.${k}`, e.target.value)} hint="Empty policies are not shown" />)}</section>
+      <section className="panel attention"><h2>Maintenance mode</h2>{flag('maintenance.enabled', 'Close the store to shoppers')}{text('maintenance.message', 'Message to shoppers')}<p className="hint">The admin dashboard and payment confirmations keep working.</p></section></>,
+  }[name];
+  return <form className="settings" onSubmit={save}>{view()}<div className="save-bar"><Button type="submit" busy={busy}>Save {SECTIONS[name].toLowerCase()} settings</Button></div></form>;
+}

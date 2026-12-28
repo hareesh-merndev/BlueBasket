@@ -1,0 +1,17 @@
+{
+  "name": "mern-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "install:all": "npm install --prefix server && npm run install:web",
+    "install:web": "npm install --prefix client && npm install --prefix admin",
+    "dev": "concurrently -n api,store,admin \"npm run dev --prefix server\" \"npm run dev --prefix client\" \"npm run dev --prefix admin\"",
+    "seed": "npm run seed --prefix server --",
+    "test": "npm test --prefix server",
+    "build": "npm run build --prefix client && npm run build --prefix admin && node scripts/assemble.mjs",
+    "set-api": "node scripts/set-api.mjs"
+  },
+  "devDependencies": { "concurrently": "^9.0.0" }
+}
